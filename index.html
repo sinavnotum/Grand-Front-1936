@@ -314,15 +314,20 @@ const DEP=[['oil',49.8,40.4,30],['oil',44.4,35.4,12],['oil',47.6,30.5,8],['oil',
 const RN={oil:['🛢','Petrol'],steel:['⛓','Çelik']};
 let depH=null;
 const deposits=()=>depH??=DEP.map(([r,lon,lat,v])=>[r,nearest(lon,lat),v]);
-const output=(id,r)=>deposits().reduce((s,[k,h,v])=>s+(k===r&&ctrl[h]===id?v:0),0);
-const need=(c,r)=>r==='steel'?Math.round(c.mil*.6):Math.round(units.reduce((s,u)=>s+(u.o===c.id?(u.t==='arm'?2:u.t==='mot'?1:.1):0),0)+c.eq.plane/60);
-const supplyPool=r=>Object.keys(C).reduce((s,id)=>s+(id!==me&&alive(id)&&!atWar(me,id)?output(id,r):0),0);
-const have=(c,r)=>output(c.id,r)+Math.min((c.imp?.[r]||0)*8,supplyPool(r));
-const ratio=r=>{const c=C[me],n=need(c,r);return n?Math.min(1,have(c,r)/n):1};
-let oilF=1,steelF=1;
-function updateRes(){if(me&&C[me]){oilF=.6+.4*ratio('oil');steelF=.5+.5*ratio('steel')}}
+let prod=null;
+function calcProd(){prod={};for(const[k,h,v]of deposits())(prod[ctrl[h]]??={oil:0,steel:0})[k]+=v}
+const output=(id,r)=>{if(!prod)calcProd();return prod[id]?.[r]||0};
+const need=(c,r)=>Math.max(0,(r==='steel'?Math.round(c.mil*.6):Math.round(units.reduce((s,u)=>s+(u.o===c.id?(u.t==='arm'?2:u.t==='mot'?1:.1):0),0)+c.eq.plane/60))-4);
+const supplyPool=(id,r)=>{if(!prod)calcProd();return Object.keys(prod).reduce((s,o)=>s+(o!==id&&alive(o)&&!atWar(id,o)?prod[o][r]:0),0)};
+const have=(c,r)=>output(c.id,r)+Math.min((c.imp?.[r]||0)*8,supplyPool(c.id,r));
+const ratio=(c,r)=>{const n=need(c,r);return n?Math.min(1,have(c,r)/n):1};
+const oilF=id=>C[id]?.oilF??1,steelF=id=>C[id]?.steelF??1;
+function updateRes(){if(!me)return;calcProd();
+ for(const c of Object.values(C)){if(c.dead)continue;
+  if(c.id!==me){let free=Math.max(0,c.civ-1);const imp={oil:0,steel:0};for(const r of['steel','oil']){const k=Math.min(free,Math.ceil(Math.max(0,need(c,r)-output(c.id,r))/8),Math.floor(supplyPool(c.id,r)/8));imp[r]=k;free-=k}c.imp=imp}
+  c.oilF=.6+.4*ratio(c,'oil');c.steelF=.5+.5*ratio(c,'steel')}}
 const imports=c=>(c.imp?.oil||0)+(c.imp?.steel||0);
-const tradeHTML=c=>'<h4>Kaynaklar ve ticaret</h4>'+Object.entries(RN).map(([r,[ic,n]])=>{const h=have(c,r),q=need(c,r);return row(`${ic} ${n}: <b style="color:var(--${h<q?'bad':'good'})">${h}</b> / ${q} gerekli<br><span class="mut">Kendi üretimin ${output(c.id,r)} · İthalat ${c.imp?.[r]||0} anlaşma</span>`,b('imp',r+':-1','−',!c.imp?.[r])+b('imp',r+':1','+',imports(c)>=c.civ-1||(c.imp?.[r]||0)*8>=supplyPool(r)))}).join('')+'<p class="mut">Her anlaşma 8 birim getirir ve 1 sivil fabrikanı bağlar. Petrol azsa zırhlı ve motorlu tümenler yavaşlar, çelik azsa askeri üretim düşer.</p>';
+const tradeHTML=c=>'<h4>Kaynaklar ve ticaret</h4>'+Object.entries(RN).map(([r,[ic,n]])=>{const h=have(c,r),q=need(c,r);return row(`${ic} ${n}: <b style="color:var(--${h<q?'bad':'good'})">${h}</b> / ${q} gerekli<br><span class="mut">Kendi üretimin ${output(c.id,r)} · İthalat ${c.imp?.[r]||0} anlaşma</span>`,b('imp',r+':-1','−',!c.imp?.[r])+b('imp',r+':1','+',imports(c)>=c.civ-1||(c.imp?.[r]||0)*8>=supplyPool(c.id,r)))}).join('')+'<p class="mut">Her anlaşma 8 birim getirir ve 1 sivil fabrikanı bağlar. Petrol azsa zırhlı ve motorlu tümenler yavaşlar, çelik azsa askeri üretim düşer.</p>';
 
 // ---- Tarihi olaylar ve kararlar
 const own=(h,id)=>{orig[h]=ctrl[h]=id;for(const v of cities)if(v.h===h)v.o=id;units=units.filter(u=>u.h!==h||u.o===id||friend(u.o,id));dirtyMap=1};
@@ -346,11 +351,33 @@ function decisions(){
   if(mine&&!events.some(q=>q[3]===e)){events.push([e.t,e.x,speed||1,e]);speed=0;showEvent()}}
 }
 
+// ---- Barış teklifi
+const bloc=(x,other)=>Object.keys(C).filter(o=>alive(o)&&(o===x||friend(o,x)&&atWar(o,other)));
+function peaceView(id){
+ const A=bloc(me,id),B=bloc(id,me),lost=(who,by)=>{let all=0,got=0;for(let i=0;i<N;i++)if(who.includes(orig[i])){all++;if(by.includes(ctrl[i]))got++}return all?got/all:0};
+ const n=l=>units.reduce((s,u)=>s+(l.includes(u.o)?u.hp/100:0),0)+1,adv=lost(B,A)-lost(A,B),pow=n(A)/n(B),age=day-(C[me].since?.[id]??day-90);
+ const white=adv*2+(pow-1)*.25+(age>180?.2:0),keep=(adv-.2)*3+(pow-1.2)*.4+(age>180?.1:0);
+ return{A,B,adv,pow,age,white:age>=60&&white>=0,keep:age>=60&&adv>0&&keep>=0}}
+function offerPeace(id,kind){
+ const c=C[me],v=peaceView(id);if((c.refused?.[id]||0)>day)return;
+ if(!v[kind]){(c.refused??={})[id]=day+30;popup('Teklif reddedildi',`${name(id)} barışı kabul etmedi. 30 gün sonra tekrar deneyebilirsin.`);return}
+ const{A,B}=v,all=[...A,...B];
+ for(let i=0;i<N;i++){const o=orig[i],k=ctrl[i];if(A.includes(o)&&B.includes(k)||B.includes(o)&&A.includes(k)){if(kind==='keep')give(i,k);else ctrl[i]=o}}
+ for(const a of A)for(const b of B){wars.delete(key(a,b));(C[a].truce??={})[b]=day+365;(C[b].truce??={})[a]=day+365}
+ units=units.filter(u=>{if(!all.includes(u.o))return true;u.path=[];u.prog=0;u.plan=0;u.manual=false;u.sea=null;if(canEnter(u.o,u.h))return true;
+  let best=-1,bd=1e9;for(let i=0;i<N;i++)if(ctrl[i]===u.o){const d=Math.hypot(hx[i]-hx[u.h],hy[i]-hy[u.h]);if(d<bd){bd=d;best=i}}u.h=best;return best>=0});
+ for(const a of armies)a.bp=null;battles=new Map;selU=[];dirtyMap=1;supply();
+ popup('Barış imzalandı',`${name(id)} ile savaş bitti. Bir yıl ateşkes var.`)}
+function peaceOfferHTML(id){
+ if(!atWar(me,id))return'';const v=peaceView(id),wait=Math.max(0,(C[me].refused?.[id]||0)-day),say=ok=>ok?'<b style="color:var(--good)">Kabul eder</b>':'<b style="color:var(--bad)">Reddeder</b>';
+ return'<h4>Barış teklifi</h4>'+(wait?`<p class="mut">Teklifin reddedildi, ${wait} gün bekle.</p>`:v.age<60?`<p class="mut">Savaş yeni başladı, ${60-v.age} gün sonra teklif edebilirsin.</p>`:'')
+  +[['white','Beyaz barış','Herkes eski sınırlarına döner'],['keep','Mevcut hatlar','İşgal edilen yerler işgalcide kalır']].map(([k,t,d])=>row(`${t}<br><span class="mut">${d} · </span>${say(v[k])}`,b('offer',id+':'+k,'Teklif et',wait>0||v.age<60))).join('')}
+
 // ---- Savaş
 function declare(a,b,solo){
  if(!alive(a)||!alive(b)||friend(a,b)||atWar(a,b)||hasPact(a,b))return;
  const side=x=>Object.keys(C).filter(o=>alive(o)&&(solo?o===x:friend(o,x)));
- for(const x of side(a))for(const y of side(b)){wars.add(key(x,y));C[x].ws=Math.min(100,C[x].ws+5);C[y].ws=Math.min(100,C[y].ws+25)}
+ for(const x of side(a))for(const y of side(b)){wars.add(key(x,y));(C[x].since??={})[y]=day;(C[y].since??={})[x]=day;C[x].ws=Math.min(100,C[x].ws+5);C[y].ws=Math.min(100,C[y].ws+25)}
  tension=Math.min(100,tension+(solo?5:15));delete C[a].goals[b];
  if(!solo)for(const g of Object.values(C))if(!g.dead&&g.guar?.[b]&&!friend(g.id,a)&&!atWar(g.id,a)){for(const y of side(a))wars.add(key(g.id,y));log(`🛡 ${g.name}, ${name(b)} garantisi için savaşa girdi`);if(g.id===me)popup('Garanti',`${name(b)} saldırıya uğradı. Verdiğin garanti nedeniyle savaştasın.`)}
  log(`⚔ ${name(a)}, ${name(b)} ülkesine savaş ilan etti`);dirtyMap=1;
@@ -385,7 +412,7 @@ function strength(u,attacking){
  if(u.t==='arm')v*=1+(c.tech.arm1?.2:0)+(c.tech.arm2?.2:0);
  if(attacking)v*=1+(c.tech.doc1?.1:0)+(c.tech.doc2?.1:0)+(c.tech.art1?.1:0);else v*=1+(c.tech.def1?.15:0);
  if(attacking&&u.plan&&u.o===me)v*=1+(armyOf(u)?.bp?.prep||0)/100;
- if(u.o===me&&u.t!=='inf')v*=oilF;
+ if(u.t!=='inf')v*=oilF(u.o);
  const g=genOf(u);if(g)v*=1+((attacking?g[1]:g[2])+(u.t==='arm'?g[3]:0))/100;
  if(c.eq.art>50)v*=1.08;if(!u.sup)v*=.5;return v;
 }
@@ -427,7 +454,7 @@ function movement(){
   const n=u.path[0];if(n===undefined)continue;
   if(!canEnter(u.o,n)){u.path=[];continue}
   if(foes(u,n).length){add(n,u);continue}
-  u.dig=0;u.prog+=1/(Math.max(4,TYPES[u.t].spd*Math.hypot(hx[n]-hx[u.h],hy[n]-hy[u.h])/12)*TER[terr[n]][4])*(u.o===me&&u.t!=='inf'?oilF:1);
+  u.dig=0;u.prog+=1/(Math.max(4,TYPES[u.t].spd*Math.hypot(hx[n]-hx[u.h],hy[n]-hy[u.h])/12)*TER[terr[n]][4])*(u.t!=='inf'?oilF(u.o):1);
   if(u.prog>=1){u.prog=0;u.h=n;u.path.shift();capture(u.o,n)}
  }
  battles=new Map;
@@ -561,9 +588,9 @@ function economy(c){
  const E=ECON[c.econ];
  c.pp+=2;
  const cap=CONS[c.cons][1];c.man+=(MAJ[c.id]?1.2:.1)*cap;
- let out=E[2]*(1+(c.tech.ind1?.1:0)+(c.tech.ind2?.15:0)+(c.adv.silah?.1:0))*(.6+c.stab/150)*(c.id===me?steelF:1);
+ let out=E[2]*(1+(c.tech.ind1?.1:0)+(c.tech.ind2?.15:0)+(c.adv.silah?.1:0))*(.6+c.stab/150)*steelF(c.id);
  for(const k in EQ)c.eq[k]=Math.min(6000,c.eq[k]+c.lines[k]*EQ[k][1]*out);
- if(c.queue.length){const q=c.queue[0],civ=Math.min(15,Math.max(1,Math.floor(c.civ*(1-E[1]))-(c.id===me?imports(c):0)));
+ if(c.queue.length){const q=c.queue[0],civ=Math.min(15,Math.max(1,Math.floor(c.civ*(1-E[1]))-imports(c)));
   q.left-=civ*5*(1+(c.tech.con1?.2:0)+(c.adv.sanayi?.15:0));
   if(q.left<=0){if(q.t==='fort')fort[q.h]=Math.min(5,fort[q.h]+1);else{c[q.t]++;if(q.t==='mil'){if(c.id===me)c.lines.rifle++;else autoLines(c)}}c.queue.shift();if(c.id===me)log('🏗 İnşaat tamamlandı')}}
  for(const r of[...c.res])if(--r.left<=0){c.tech[r.k]=1;c.res.splice(c.res.indexOf(r),1);if(c.id===me)log('🔬 Araştırıldı: '+TECH[r.k][0])}
@@ -795,7 +822,7 @@ function panelUI(){
  if(panel==='pol'){
   h=row(`${flag(me)} ${IDE[c.ide]}${c.fac?' · '+c.fac:''}`)+'<h4>Askerlik yasası (150 siyasi güç)</h4>'+row(CONS[c.cons][0],c.cons<3?b('cons','',CONS[c.cons+1][0],c.pp<150||(c.cons>0&&c.ws<c.cons*25+20)):'')+'<h4>Ekonomi yasası (150)</h4>'+row(ECON[c.econ][0],c.econ<2?b('econ','',ECON[c.econ+1][0],c.pp<150||c.ws<30+c.econ*25):'')+'<h4>Danışmanlar (150)</h4>'+Object.entries(ADV).map(([k,[n,d]])=>row(`${n}<br><span class="mut">${d}</span>`,b('adv',k,c.adv[k]?'✔':'Ata',c.adv[k]||c.pp<150))).join('');
  }
- if(panel==='country')h=b('open','dip','‹ Tüm ülkeler')+countryHTML(dipC);
+ if(panel==='country')h=b('open','dip','‹ Tüm ülkeler')+countryHTML(dipC)+peaceOfferHTML(dipC);
  if(panel==='dip'){
   const list=Object.values(C).filter(x=>x.id!==me&&!x.dead).sort((x,y)=>atWar(me,y.id)-atWar(me,x.id)||!!MAJ[y.id]-!!MAJ[x.id]||x.name.localeCompare(y.name,'tr'));
   h='<p class="mut">Seçenekler için ülkeye dokun.</p>'+list.map(x=>row(`${flag(x.id)} ${x.name}<br><span class="mut">${IDE[x.ide]}${x.fac?' · '+x.fac:''}${atWar(me,x.id)?' · <b style="color:var(--bad)">Savaşta</b>':c.goals[x.id]?' · Savaş hedefi hazır':c.just?.t===x.id?` · hazırlık ${c.just.left} gün`:''}</span>`,b('cty',x.id,'Aç ›'))).join('');
@@ -835,6 +862,7 @@ document.addEventListener('click',e=>{
  if(a==='pick'){newGame();me=v;start();applySet();popup('Göreve başlıyorsun','Zamanı ▶ ile başlat. Tümen kutusuna dokunup seç, sonra hedef bölgeye dokun. Savaşta alttaki Taarruz planını da kullanabilirsin.')}
  else if(a==='portrait'){portraitOk=true;resize()}
  else if(a==='ev'){const[,,sp,e]=events.shift();choose(e,+v,me);speed=sp;$('event').hidden=true;showEvent()}
+ else if(a==='offer'){const[id,k]=v.split(':');offerPeace(id,k)}
  else if(a==='imp'){const[r,d]=v.split(':');(c.imp??={oil:0,steel:0})[r]=Math.max(0,c.imp[r]+ +d);updateRes()}
  else if(a==='ok'){events.shift();$('event').hidden=true;showEvent()}
  else if(a==='speed'){speed=+v;if(speed)lastSpeed=speed}
